@@ -1,0 +1,18 @@
+Starting new run for much longer on the same size structures at a realistic temp.
+Total Steps: 150000
+Time Scale:  150000.00 fs | 150.0000 ps | 0.150000 ns
+cuequivariance or cuequivariance_torch is not available. Cuequivariance acceleration will be disabled.
+PBC will be set to (True, True, False). Useful for slabs.
+=== NVE Stability Summary ===
+Steps completed : 50000/50000
+Min distance (A): 0.873 (threshold: 0.650)
+Etot span/atom  : 3.089e-04 eV (limit: 1.000e-03)
+Etot slope/at/ps: 4.193e-06 eV/(atom*ps)
+Temperature (K) : mean=387.5, max=417.6
+NVE Status      : PASS
+
+=== NVT Stability Summary ===
+Steps completed : 100000/100000
+Min distance (A): 0.875
+Temperature (K) : mean=371.6, std=9.5
+NVT Status      : PASS

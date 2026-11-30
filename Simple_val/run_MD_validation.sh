@@ -3,15 +3,15 @@
 set -euo pipefail
 
 MODEL="/home/h.jack/MACE_train/LAMMPS_MACE_degradation/mace_V11_active_learning.model"
-STRUCT="/home/h.jack/MACE_train/LAMMPS_MACE_degradation/structure_gen/structures_sweep/cov0.250_mixed_s426_graphene/octahedron_019pt_O0.333ML_s426/liquid.xyz"
+STRUCT="/home/h.jack/MACE_train/LAMMPS_MACE_degradation/sp_dft/frame_00000_s8.xyz"
 OUTDIR="md_stability_out"
 PAIRS=("Pt S" "Pt O" "Pt Pt" "Pt C" "C O")
-TEMP=500
-TIMESTEP_FS=0.5        # Timestep in femtoseconds (fs)
-NVE_STEPS=2000        # Number of NVE steps
-NVT_STEPS=5000      # Number of NVT steps 
+TEMP=373
+TIMESTEP_FS=1.0        # Timestep in femtoseconds (fs)
+NVE_STEPS=50000        # Number of NVE steps
+NVT_STEPS=100000      # Number of NVT steps 
 
-
+echo "Starting new run for much longer on the same size structures at a realistic temp."
 # 1. Run MD once (skipping the single default plot inside validate_mace_md.py)
 # Calculate total steps (integer math works natively in Bash)
 TOTAL_STEPS=$((NVE_STEPS + NVT_STEPS))
@@ -32,7 +32,7 @@ python validate_mace_MD.py \
   --timestep $TIMESTEP_FS \
   --nve-steps $NVE_STEPS \
   --nvt-steps $NVT_STEPS \
-  --log-interval 20 \
+  --log-interval 100 \
   --save-nve-traj "${OUTDIR}/nve.traj" \
   --outdir "$OUTDIR"
 
@@ -44,9 +44,18 @@ for pair in "${PAIRS[@]}"; do
   python plot_md_diagnostics.py \
     --csv "${OUTDIR}/nve_log.csv" \
     --traj "${OUTDIR}/nve.traj" \
-    --out "${OUTDIR}/diagnostics_${tag}.png" \
+    --out "${OUTDIR}/diagnostics_nve_${tag}.png" \
     --rmax 6.0 \
     --nbins 120 \
     --elements "$el1" "$el2" \
     --last-n-frames 50
-done
+  
+  python plot_md_diagnostics.py \
+    --csv "${OUTDIR}/nvt_log.csv" \
+    --traj "${OUTDIR}/nvt.traj" \
+    --out "${OUTDIR}/diagnostics_nvt_${tag}.png" \
+    --rmax 6.0 \
+    --nbins 120 \
+    --elements "$el1" "$el2" \
+    --last-n-frames 100
+done > "${OUTDIR}/diagnostics.log" 2>&1

@@ -1,0 +1,21 @@
+Total Steps: 7000
+Time Scale:  3500.00 fs | 3.5000 ps | 0.003500 ns
+cuequivariance or cuequivariance_torch is not available. Cuequivariance acceleration will be disabled.
+=== NVE Stability Summary ===
+Steps completed : 2000/2000
+Min distance (A): 0.862 (threshold: 0.650)
+Etot span/atom  : 1.458e-04 eV (limit: 1.000e-03)
+Etot slope/at/ps: -2.687e-05 eV/(atom*ps)
+Temperature (K) : mean=1049.9, max=1189.0
+NVE Status      : PASS
+
+=== NVT Stability Summary ===
+Steps completed : 5000/5000
+Min distance (A): 0.857
+Temperature (K) : mean=536.7, std=47.7
+NVT Status      : PASS
+Saved diagnostics plot to: md_stability_out/diagnostics_Pt_S.png
+Saved diagnostics plot to: md_stability_out/diagnostics_Pt_O.png
+Saved diagnostics plot to: md_stability_out/diagnostics_Pt_Pt.png
+Saved diagnostics plot to: md_stability_out/diagnostics_Pt_C.png
+Saved diagnostics plot to: md_stability_out/diagnostics_C_O.png

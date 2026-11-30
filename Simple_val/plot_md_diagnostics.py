@@ -19,19 +19,13 @@ def compute_rdf_series(
     if len(frames) == 0:
         raise ValueError(f"No frames found in trajectory: {traj_path}")
 
-    rdf_kwargs = {"rmax": rmax, "nbins": nbins, }
+    rdf_kwargs = {"rmax": rmax, "nbins": nbins}
     if elements is not None:
         rdf_kwargs["elements"] = list(elements)
 
     all_rdfs = []
     r_grid = None
     for atoms in frames:
-        # Fallback volume if the structure is non-periodic or has no defined cell
-        if not all(atoms.pbc) or atoms.cell.volume <= 1e-6:
-            # Use a bounding-box or spherical volume based on rmax so g(r) scales cleanly
-            span = np.ptp(atoms.positions, axis=0) + 2.0 * rmax
-            rdf_kwargs["volume"] = float(np.prod(span))
-
         g_r, r = get_rdf(atoms, **rdf_kwargs)
         all_rdfs.append(g_r)
         r_grid = r
@@ -54,14 +48,14 @@ def plot_md_diagnostics(
     last_n_frames: int = 50,
     show: bool = False,
 ):
-    """Plot temperature, energy over time, and RDF from MD validation outputs."""
+    """Plot temperature, potential energy, kinetic energy (separately), and RDF."""
     df = pd.read_csv(csv_path)
     t_col = "time_ps" if "time_ps" in df.columns else "step"
     x_label = "Time (ps)" if t_col == "time_ps" else "Step"
 
     has_rdf = traj_path is not None and Path(traj_path).exists()
-    ncols = 3 if has_rdf else 2
-    fig, axes = plt.subplots(1, ncols, figsize=(5.2 * ncols, 4.0), constrained_layout=True)
+    ncols = 4 if has_rdf else 3
+    fig, axes = plt.subplots(1, ncols, figsize=(4.8 * ncols, 3.8), constrained_layout=True)
 
     # 1. Temperature over time
     ax_temp = axes[0]
@@ -73,22 +67,27 @@ def plot_md_diagnostics(
     ax_temp.set_xlabel(x_label)
     ax_temp.set_ylabel("Temperature (K)")
 
-    # 2. Energy over time (total if present, otherwise potential)
-    ax_en = axes[1]
-    if "etot_ev" in df.columns:
-        ax_en.plot(df[t_col], df["etot_ev"], lw=1.2, label="Total E")
+    # 2. Potential Energy over time
+    ax_epot = axes[1]
     if "epot_ev" in df.columns:
-        ax_en.plot(df[t_col], df["epot_ev"], lw=1.0, alpha=0.85, label="Potential E")
-    if "ekin_ev" in df.columns:
-        ax_en.plot(df[t_col], df["ekin_ev"], lw=1.0, alpha=0.85, label="Kinetic E")
-    ax_en.legend(frameon=False)
-    ax_en.set_title("Energy")
-    ax_en.set_xlabel(x_label)
-    ax_en.set_ylabel("Energy (eV)")
+        ax_epot.plot(df[t_col], df["epot_ev"], lw=1.2, color="tab:orange", label="Potential E")
+        ax_epot.legend(frameon=False)
+    ax_epot.set_title("Potential Energy")
+    ax_epot.set_xlabel(x_label)
+    ax_epot.set_ylabel("Potential E (eV)")
 
-    # 3. Radial Distribution Function (RDF)
+    # 3. Kinetic Energy over time
+    ax_ekin = axes[2]
+    if "ekin_ev" in df.columns:
+        ax_ekin.plot(df[t_col], df["ekin_ev"], lw=1.2, color="tab:green", label="Kinetic E")
+        ax_ekin.legend(frameon=False)
+    ax_ekin.set_title("Kinetic Energy")
+    ax_ekin.set_xlabel(x_label)
+    ax_ekin.set_ylabel("Kinetic E (eV)")
+
+    # 4. Radial Distribution Function (RDF)
     if has_rdf:
-        ax_rdf = axes[2]
+        ax_rdf = axes[3]
         r_grid, mean_all, mean_tail = compute_rdf_series(
             traj_path=Path(traj_path),
             rmax=rmax,
@@ -114,7 +113,7 @@ def plot_md_diagnostics(
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Plot MD temperature, energy, and RDF.")
+    parser = argparse.ArgumentParser(description="Plot MD temperature, separate energies, and RDF.")
     parser.add_argument("--csv", required=True, type=Path, help="Path to nve_log.csv or nvt_log.csv")
     parser.add_argument("--traj", type=Path, default=None, help="Path to saved trajectory (.traj / .xyz)")
     parser.add_argument("--out", type=Path, default=Path("md_stability_out/md_diagnostics.png"))

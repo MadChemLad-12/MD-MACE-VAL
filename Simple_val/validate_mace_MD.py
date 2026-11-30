@@ -207,7 +207,7 @@ def main():
     parser.add_argument("--model", required=True, type=Path, help="Path to MACE .model / .pt file")
     parser.add_argument("--structure", required=True, type=Path, help="Input structure (xyz, cif, traj, etc.)")
     parser.add_argument("--device", default="cuda", choices=["cuda", "cpu", "mps"])
-    parser.add_argument("--dtype", default="float32", choices=["float32", "float64"])
+    parser.add_argument("--dtype", default="float64", choices=["float32", "float64"])
     parser.add_argument("--temperature", default=300.0, type=float, help="Target temperature in Kelvin")
     parser.add_argument("--timestep", default=0.5, type=float, help="Timestep in fs (use 0.5 fs or less for H/protons)")
     parser.add_argument("--nve-steps", default=2000, type=int)
@@ -248,6 +248,8 @@ def main():
         nve_traj = args.outdir / "nve.traj"
 
     atoms = read(args.structure)
+    print("PBC will be set to (True, True, False). Useful for slabs.")
+    atoms.set_pbc((True, True, False))
     calc = MACECalculator(model_paths=str(args.model), device=args.device, default_dtype=args.dtype)
 
     nve_res = run_nve_check(
