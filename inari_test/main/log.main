@@ -1,0 +1,223 @@
+LAMMPS (13 Nov 2026)
+KOKKOS mode with Kokkos version 5.2.1 is enabled
+  using double precision
+  using view layout = legacy
+  will use up to 1 GPU(s) per node
+package kokkos
+package kokkos newton on neigh half
+# =============================================================================
+#  in.li_il_mace  -  Li+ self-diffusion in LiTFSI-type liquid driven by a MACE potential
+#                    (LAMMPS ML-IAP "unified" interface, units metal)
+# =============================================================================
+#  Differences from the classical in.li_il_diffusion
+#    * units metal (Angstrom, PS, eV, bar)  -> timestep and damping times are in ps
+#    * atom_style atomic: no bonds, charges, SHAKE, PPPM (MACE learns all of that)
+#    * the potential lives in pair_mace.in (swap that file to change potential)
+#    * NPT is OPTIONAL (use_npt 0 by default): only use it if the model was trained on stress
+#    * optional rescale to a chosen target density instead
+#
+#  Single GPU : lmp -k on g 1 -sf kk -pk kokkos newton on neigh half -in in.li_il_mace
+#  CPU only   : lmp -in in.li_il_mace
+#  Override   : ... -var T 400 -var n_prod 2000000 -var timestep_fs 1.0
+# =============================================================================
+
+# ------------------------- USER VARIABLES -----------------------------------
+variable data_file    index LiTFSI_11320_LAMMPS_weight.data
+variable atom_style_name index atomic        # must match the 'Atoms # ...' header of the data file (atomic or charge)
+variable ff_file      index pair_mace.in
+variable model        index r8_restudying_margefoundationandmargemodel.model-mliap_lammps.pt
+variable elements     index "C F H Li N O S"   # one symbol per atom type, IN TYPE ORDER of the data file
+variable li_type      index 4                # Li is type 4 with elements C F H Li N O S
+variable coord_type   index 6                # type Li coordinates to for g(r): O is type 6 (counts ALL O atoms)
+variable T            index 363.0
+variable P            index 1.0              # bar (only used if use_npt 1)
+variable timestep_fs  index 1.0              # fs. Check energy conservation in an NVE test before going higher
+variable n_min        index 200              # minimise steps (0 = skip)
+variable n_soft       index 2000             # capped-displacement soft start steps
+variable target_rho   index 0.0              # g/cm^3; >0 rescales the box to this density (see guide)
+variable n_nvt        index 20000            # NVT equilibration steps (20 ps at 1 fs)
+variable use_npt      index 0                # 1 only if your model was trained on stress
+variable n_npt        index 40000            # steps if use_npt 1 (second half averaged for the volume)
+variable n_prod       index 1000000          # steps (1 ns at 1 fs)
+variable prod_nve     index 0                # 0 = weak NVT, 1 = NVE
+variable dump_li      index 500              # steps between Li frames (0.5 ps)
+variable dump_all     index 0                # steps between all-atom frames; 0 = off (e.g. 10000)
+variable thermo_every index 100
+variable rdf_cut      index 6.0              # A, max r for Li g(r); must stay within ghost range (see comm_modify)
+variable rdf_nrep     index 200
+variable rdf_nfreq    index 100000
+variable seed         index 12345
+
+# ------------------------- SYSTEM + POTENTIAL ---------------------------------
+units           metal
+atom_style      ${atom_style_name}
+atom_style      atomic
+boundary        p p p
+newton          on
+
+read_data       ${data_file}
+read_data       LiTFSI_11320_LAMMPS_weight.data
+Reading data file ...
+  orthogonal box = (0 0 0) to (49.7366 49.7366 49.7366)
+  1 by 1 by 1 MPI processor grid
+  reading atoms ...
+  11320 atoms
+  read_data CPU = 0.030 seconds
+include         ${ff_file}
+include         pair_mace.in
+# pair_mace.in  -  the ONLY place the interatomic potential is defined.
+# Included by in.li_il_mace after read_data.
+#
+# `model` is the file made by the MACE ML-IAP export (*-mliap_lammps.pt).
+# `elements` lists one chemical symbol per ATOM TYPE, in type order.
+#   With the converter below (specorder Li C N O F S): type1=Li, 2=C, 3=N, 4=O, 5=F, 6=S
+pair_style      mliap unified ${model} 0
+pair_style      mliap unified r8_restudying_margefoundationandmargemodel.model-mliap_lammps.pt 0
+pair_coeff      * * ${elements}
+pair_coeff      * * C F H Li N O S
+
+neighbor        2.0 bin
+neigh_modify    every 1 delay 0 check yes
+# compute rdf needs ghost atoms out to rdf_cut + skin; the MLIP cutoff alone may be shorter
+variable        comm_cut equal ${rdf_cut}+2.5
+variable        comm_cut equal 6.0+2.5
+comm_modify     cutoff ${comm_cut}
+comm_modify     cutoff 8.5
+
+group           Li type ${li_type}
+group           Li type 4
+100 atoms in group Li
+variable        nLi equal count(Li)
+print           "Li atoms in group Li: ${nLi}"
+Li atoms in group Li: 100
+
+# all times below are in ps (metal units)
+variable        dt     equal ${timestep_fs}/1000.0
+variable        dt     equal 1.0/1000.0
+variable        tdamp  equal 100.0*${dt}
+variable        tdamp  equal 100.0*0.001
+variable        pdamp  equal 1000.0*${dt}
+variable        pdamp  equal 1000.0*0.001
+variable        tdamp_prod equal 1000.0*${dt}
+variable        tdamp_prod equal 1000.0*0.001
+
+thermo_style    custom step time temp pe ke etotal press vol density
+thermo_modify   flush yes
+thermo          ${thermo_every}
+thermo          100
+
+fix             mom all momentum 1000 linear 1 1 1
+
+# ============================ 0. MINIMISE (short) =============================
+timestep        ${dt}
+timestep        0.001
+if "${n_min} > 0" then "minimize 1.0e-6 0.05 ${n_min} 10000"
+minimize 1.0e-6 0.05 ${n_min} 10000
+minimize 1.0e-6 0.05 200 10000
+
+CITE-CITE-CITE-CITE-CITE-CITE-CITE-CITE-CITE-CITE-CITE-CITE-CITE
+
+Your simulation uses code contributions which should be cited:
+
+- KOKKOS package: https://doi.org/10.1145/3731599.3767498
+
+@inproceedings{Johansson25,
+ author = {A. Johansson and E. Weinberg and C. Trott and M. McCarthy and S. Moore},
+ title = {{LAMMPS-KOKKOS}: {P}erformance Portable Molecular Dynamics Across Exascale Architectures},
+ year = 2025,
+ booktitle = {Proceedings of the SC '25 Workshops of the International Conference for High Performance Computing,
+  Networking, Storage and Analysis},
+ pages = {1217--1232},
+}
+
+CITE-CITE-CITE-CITE-CITE-CITE-CITE-CITE-CITE-CITE-CITE-CITE-CITE
+
+Neighbor list info ...
+  update: every = 1 steps, delay = 0 steps, check = yes
+  max neighbors/atom: 2000, page size: 100000
+  master list distance cutoff = 8
+  ghost atom cutoff = 8.5
+  binsize = 8, bins = 7 7 7
+  1 neighbor lists, perpetual/occasional/extra = 1 0 0
+  (1) pair mliap/kk, perpetual
+      attributes: full, newton on, kokkos_device
+      pair build: full/bin/kk/device
+      stencil: full/bin/3d
+      bin: kk/device
+WARNING: Fix MINIMIZE/kk not compatible with sending data in Kokkos communication (src/KOKKOS/comm_kokkos.cpp:1027)
+WARNING: Fix with atom-based arrays not compatible with sending data in Kokkos communication, switching to legacy exchange/border communication (src/KOKKOS/comm_kokkos.cpp:1034)
+WARNING: Fix MINIMIZE/kk not (yet) compatible with Kokkos sorting on device (src/KOKKOS/atom_kokkos.cpp:363)
+WARNING: Fix with atom-based arrays not (yet) compatible with Kokkos sorting on device, switching to legacy host sorting (src/KOKKOS/atom_kokkos.cpp:369)
+Per MPI rank memory allocation (min/avg/max) = 45.17 | 45.17 | 45.17 Mbytes
+   Step          Time           Temp          PotEng         KinEng         TotEng         Press          Volume        Density    
+         0   0              0             -2237758.7      0             -2237758.7      47410.619      123034.89      1.5111265    
+        32   0.032          0             -2238502        0             -2238502        8534.4541      123034.89      1.5111265    
+Loop time of 23.6433 on 1 procs for 32 steps with 11320 atoms
+
+99.7% CPU use with 1 MPI tasks x 1 OpenMP threads
+
+Minimization stats:
+  Stopping criterion = energy tolerance
+  Energy initial, next-to-last, final = 
+     -2237758.65049553  -2238500.07860947  -2238501.95714903
+  Force two-norm initial, final = 193.40455 13.202966
+  Force max component initial, final = 6.1825242 2.1927821
+  Final line search alpha, max atom move = 0.05342981 0.11715993
+  Iterations, force evaluations = 32 62
+
+MPI task timing breakdown:
+Section |  min time  |  avg time  |  max time  |%varavg| %total
+---------------------------------------------------------------
+Pair    | 23.627     | 23.627     | 23.627     |   0.0 | 99.93
+Neigh   | 0.0021701  | 0.0021701  | 0.0021701  |   0.0 |  0.01
+Comm    | 0.0032526  | 0.0032526  | 0.0032526  |   0.0 |  0.01
+Output  | 0          | 0          | 0          |   0.0 |  0.00
+Modify  | 0          | 0          | 0          |   0.0 |  0.00
+Other   |            | 0.01094    |            |       |  0.05
+
+Nlocal:          11320 ave       11320 max       11320 min
+Histogram: 1 0 0 0 0 0 0 0 0 0
+Nghost:          16030 ave       16030 max       16030 min
+Histogram: 1 0 0 0 0 0 0 0 0 0
+Neighs:              0 ave           0 max           0 min
+Histogram: 1 0 0 0 0 0 0 0 0 0
+FullNghs:  2.22085e+06 ave 2.22085e+06 max 2.22085e+06 min
+Histogram: 1 0 0 0 0 0 0 0 0 0
+
+Total # of neighbors = 2220848
+Ave neighs/atom = 196.18799
+Neighbor list builds = 1
+Dangerous builds = 0
+reset_timestep  0
+
+# ============================ 1. SOFT START ===================================
+velocity        all create ${T} ${seed} mom yes rot yes dist gaussian
+velocity        all create 400 ${seed} mom yes rot yes dist gaussian
+velocity        all create 400 1 mom yes rot yes dist gaussian
+fix             soft all nve/limit 0.05
+fix             bere all temp/berendsen ${T} ${T} 0.1
+fix             bere all temp/berendsen 400 ${T} 0.1
+fix             bere all temp/berendsen 400 400 0.1
+run             ${n_soft}
+run             2000
+Per MPI rank memory allocation (min/avg/max) = 83.56 | 83.56 | 83.56 Mbytes
+   Step          Time           Temp          PotEng         KinEng         TotEng         Press          Volume        Density    
+         0   0              400           -2238502        585.23823     -2237916.7      13615.153      123034.89      1.5111265    
+       100   0.1            279.01772     -2238136.2      408.22959     -2237728        14704.773      123034.89      1.5111265    
+       200   0.2            316.80677     -2238088.2      463.51858     -2237624.6      13141.133      123034.89      1.5111265    
+       300   0.3            345.06826     -2238072.4      504.86784     -2237567.5      13230.569      123034.89      1.5111265    
+       400   0.4            351.39919     -2238045.8      514.13061     -2237531.7      15853.906      123034.89      1.5111265    
+       500   0.5            360.41047     -2238033.8      527.31496     -2237506.5      15280.828      123034.89      1.5111265    
+       600   0.6            361.84874     -2238018.1      529.41929     -2237488.6      15933.889      123034.89      1.5111265    
+       700   0.7            366.15149     -2238009.8      535.71463     -2237474.1      15294.112      123034.89      1.5111265    
+       800   0.8            370.86188     -2238003.1      542.60638     -2237460.5      16083.941      123034.89      1.5111265    
+       900   0.9            373.25466     -2237996.8      546.10724     -2237450.7      15341.55       123034.89      1.5111265    
+      1000   1              377.72032     -2237998.2      552.64093     -2237445.6      17135.038      123034.89      1.5111265    
+      1100   1.1            379.79362     -2237995.9      555.67437     -2237440.3      14962.377      123034.89      1.5111265    
+      1200   1.2            379.9248      -2237990.5      555.8663      -2237434.6      15103.312      123034.89      1.5111265    
+      1300   1.3            381.82393     -2237987.4      558.64491     -2237428.8      15665.937      123034.89      1.5111265    
+      1400   1.4            381.74166     -2237984.3      558.52454     -2237425.7      17046.798      123034.89      1.5111265    
+      1500   1.5            390.54014     -2237993.2      571.39756     -2237421.8      15124.279      123034.89      1.5111265    
+      1600   1.6            382.28981     -2237981.6      559.32654     -2237422.3      17116.357      123034.89      1.5111265    
+      1700   1.7            386.43863     -2237984.2      565.39665     -2237418.8      16037.899      123034.89      1.5111265    
+      1800   1.8            385.9373      -2237980.3      564.66316     -2237415.6      16218.421      123034.89      1.5111265    

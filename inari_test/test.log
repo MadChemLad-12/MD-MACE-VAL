@@ -1,0 +1,6 @@
+== benchmark ==
+measured ~0.351797 s/step (includes warm-up, so slightly pessimistic)
+main: production 469000 steps = 0.469 ns at 1.0 fs, ~45.8 h of production
+second: production 427000 steps = 0.427 ns at 1.0 fs, ~41.7 h of production
+== launching ==
+started. watch with:  tail -f main/log.main   |   nvidia-smi   |   tail main/msd_Li_onthefly.dat

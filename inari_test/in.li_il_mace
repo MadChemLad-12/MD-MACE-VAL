@@ -1,0 +1,155 @@
+# =============================================================================
+#  in.li_il_mace  -  Li+ self-diffusion in LiTFSI-type liquid driven by a MACE potential
+#                    (LAMMPS ML-IAP "unified" interface, units metal)
+# =============================================================================
+#  Differences from the classical in.li_il_diffusion
+#    * units metal (Angstrom, PS, eV, bar)  -> timestep and damping times are in ps
+#    * atom_style atomic: no bonds, charges, SHAKE, PPPM (MACE learns all of that)
+#    * the potential lives in pair_mace.in (swap that file to change potential)
+#    * NPT is OPTIONAL (use_npt 0 by default): only use it if the model was trained on stress
+#    * optional rescale to a chosen target density instead
+#
+#  Single GPU : lmp -k on g 1 -sf kk -pk kokkos newton on neigh half -in in.li_il_mace
+#  CPU only   : lmp -in in.li_il_mace
+#  Override   : ... -var T 400 -var n_prod 2000000 -var timestep_fs 1.0
+# =============================================================================
+
+# ------------------------- USER VARIABLES -----------------------------------
+variable data_file    index LiTFSI_11320_LAMMPS.data
+variable atom_style_name index atomic        # must match the 'Atoms # ...' header of the data file (atomic or charge)
+variable ff_file      index pair_mace.in
+variable model        index r8_restudying_margefoundationandmargemodel.model-mliap_lammps.pt
+variable elements     index "C F H Li N O S"   # one symbol per atom type, IN TYPE ORDER of the data file
+variable li_type      index 4                # Li is type 4 with elements C F H Li N O S
+variable coord_type   index 6                # type Li coordinates to for g(r): O is type 6 (counts ALL O atoms)
+variable T            index 363.0
+variable P            index 1.0              # bar (only used if use_npt 1)
+variable timestep_fs  index 1.0              # fs. Check energy conservation in an NVE test before going higher
+variable n_min        index 200              # minimise steps (0 = skip)
+variable n_soft       index 2000             # capped-displacement soft start steps
+variable target_rho   index 0.0              # g/cm^3; >0 rescales the box to this density (see guide)
+variable n_nvt        index 20000            # NVT equilibration steps (20 ps at 1 fs)
+variable use_npt      index 0                # 1 only if your model was trained on stress
+variable n_npt        index 40000            # steps if use_npt 1 (second half averaged for the volume)
+variable n_prod       index 1000000          # steps (1 ns at 1 fs)
+variable prod_nve     index 0                # 0 = weak NVT, 1 = NVE
+variable dump_li      index 500              # steps between Li frames (0.5 ps)
+variable dump_all     index 0                # steps between all-atom UNWRAPPED frames for analysis; 0 = off (e.g. 10000)
+variable vis_every    index 2000             # steps between all-atom frames for VISUALISING (extxyz, wrapped, element names); 0 = off
+variable vis_equil    index 0                # same, but during soft start/NVT/NPT equilibration; 0 = off (e.g. 500)
+variable thermo_every index 100
+variable rdf_cut      index 6.0              # A, max r for Li g(r); must stay within ghost range (see comm_modify)
+variable rdf_nrep     index 200
+variable rdf_nfreq    index 100000
+variable seed         index 12345
+
+# ------------------------- SYSTEM + POTENTIAL ---------------------------------
+units           metal
+atom_style      ${atom_style_name}
+boundary        p p p
+newton          on
+
+read_data       ${data_file}
+include         ${ff_file}
+
+neighbor        2.0 bin
+neigh_modify    every 1 delay 0 check yes
+# compute rdf needs ghost atoms out to rdf_cut + skin; the MLIP cutoff alone may be shorter
+variable        comm_cut equal ${rdf_cut}+2.5
+comm_modify     cutoff ${comm_cut}
+
+group           Li type ${li_type}
+variable        nLi equal count(Li)
+print           "Li atoms in group Li: ${nLi}"
+
+# all times below are in ps (metal units)
+variable        dt     equal ${timestep_fs}/1000.0
+variable        tdamp  equal 100.0*${dt}
+variable        pdamp  equal 1000.0*${dt}
+variable        tdamp_prod equal 1000.0*${dt}
+
+thermo_style    custom step time temp pe ke etotal press vol density
+thermo_modify   flush yes
+thermo          ${thermo_every}
+
+fix             mom all momentum 1000 linear 1 1 1
+
+# ============================ 0. MINIMISE (short) =============================
+timestep        ${dt}
+if "${n_min} > 0" then "minimize 1.0e-6 0.05 ${n_min} 10000"
+reset_timestep  0
+
+# optional movie of the equilibration (elements named, wrapped coordinates, readable by ASE/OVITO/VMD)
+if "${vis_equil} > 0" then "dump dEq all extxyz ${vis_equil} traj_equil.extxyz" "dump_modify dEq element ${elements} sort id"
+
+# ============================ 1. SOFT START ===================================
+velocity        all create ${T} ${seed} mom yes rot yes dist gaussian
+fix             soft all nve/limit 0.05
+fix             bere all temp/berendsen ${T} ${T} 0.1
+run             ${n_soft}
+unfix           soft
+unfix           bere
+
+# ============================ 2. OPTIONAL DENSITY RESCALE =====================
+# Use when the stress is not trustworthy: take the density from experiment or from a
+# classical/NPT reference. Keep the change small (a few %); larger -> do it in steps.
+if "${target_rho} == 0.0" then "jump SELF skip_rho"
+variable        rho_scale equal (density/${target_rho})^(1.0/3.0)
+print           "rescaling box by $(v_rho_scale:%.5f) to reach ${target_rho} g/cm3"
+change_box      all x scale ${rho_scale} y scale ${rho_scale} z scale ${rho_scale} remap
+label           skip_rho
+
+# ============================ 3. NVT ==========================================
+fix             eq all nvt temp ${T} ${T} ${tdamp}
+run             ${n_nvt}
+unfix           eq
+
+# ============================ 4. OPTIONAL NPT (needs a stress-trained model) ===
+if "${use_npt} == 0" then "jump SELF skip_npt"
+variable        half equal ${n_npt}/2
+fix             npt all npt temp ${T} ${T} ${tdamp} iso ${P} ${P} ${pdamp}
+run             ${half}
+variable        vol_now equal vol
+fix             avgvol all ave/time 100 1 100 v_vol_now ave running
+run             ${half}
+variable        scale equal (f_avgvol/vol)^(1.0/3.0)
+print           "NPT average volume = $(f_avgvol:%.1f) A^3, rescale factor = $(v_scale:%.5f)"
+unfix           npt
+change_box      all x scale ${scale} y scale ${scale} z scale ${scale} remap
+unfix           avgvol
+fix             eq all nvt temp ${T} ${T} ${tdamp}
+run             ${n_nvt}
+unfix           eq
+label           skip_npt
+write_data      start_production.data
+write_restart   start_production.rst
+if "${vis_equil} > 0" then "undump dEq"
+
+# ============================ 5. PRODUCTION ===================================
+reset_timestep  0
+restart         50000 restart_a.rst restart_b.rst
+
+compute         msdLi Li msd
+fix             msdout all ave/time ${dump_li} 1 ${dump_li} c_msdLi[1] c_msdLi[2] c_msdLi[3] c_msdLi[4] &
+                file msd_Li_onthefly.dat title1 "# step msd_x msd_y msd_z msd_total (A^2), origin=production start"
+
+compute         rdfLi all rdf 200 ${li_type} ${coord_type} cutoff ${rdf_cut}
+fix             rdfout all ave/time 500 ${rdf_nrep} ${rdf_nfreq} c_rdfLi[*] file li_rdf.dat mode vector ave running
+
+dump            dLi Li custom ${dump_li} li_unwrapped.lammpstrj id type xu yu zu
+dump_modify     dLi sort id format line "%d %d %.5f %.5f %.5f"
+if "${dump_all} > 0" then "dump dAll all custom ${dump_all} all_unwrapped.lammpstrj id type xu yu zu" "dump_modify dAll sort id format line '%d %d %.4f %.4f %.4f'"
+
+# visualisation trajectory: ALL atoms, element symbols, cell + pbc in every frame
+if "${vis_every} > 0" then "dump dVis all extxyz ${vis_every} traj_vis.extxyz" "dump_modify dVis element ${elements} sort id"
+
+thermo_style    custom step time temp pe ke etotal press vol density c_msdLi[4]
+thermo_modify   flush yes
+thermo          ${thermo_every}
+
+if "${prod_nve} == 1" then "fix prod all nve" else "fix prod all nvt temp ${T} ${T} ${tdamp_prod}"
+run             ${n_prod}
+
+write_data      end_production.data
+write_restart   end_production.rst
+print           "DONE. Now run: python analysis_msd.py li_unwrapped.lammpstrj --timestep-fs ${timestep_fs}"

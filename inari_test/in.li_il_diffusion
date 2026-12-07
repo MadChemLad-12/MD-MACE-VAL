@@ -1,0 +1,162 @@
+# =============================================================================
+#  in.li_il_diffusion  -  Li+ self-diffusion in an ionic liquid (classical MD)
+# =============================================================================
+#  Stages
+#    0  minimise            remove bad contacts from the packed structure
+#    1  soft start          capped-displacement NVE + Berendsen, SHAKE on
+#    2  anneal (optional)   heat/cool to shake the packing out of a local minimum
+#    3  NVT                 settle temperature
+#    4  NPT                 find the equilibrium density (2nd half is averaged)
+#    5  rescale + NVT       put the box at the averaged volume, re-settle
+#    6  production          NVT (or NVE), unwrapped Li trajectory + on-the-fly MSD
+#
+#  Run (serial test):   lmp -in in.li_il_diffusion
+#  Run (MPI):           mpirun -np 48 lmp -in in.li_il_diffusion
+#  Override anything:   lmp -in in.li_il_diffusion -var T 400 -var n_prod 2000000
+#
+#  Units: real  ->  Angstrom, fs, kcal/mol, atm, K, g/cm^3
+# =============================================================================
+
+# ------------------------- USER VARIABLES (edit / override) -------------------
+variable data_file    index system.data   # LAMMPS data file, atom_style full
+variable li_type      index 1             # atom type ID of Li+
+variable coord_type   index 4             # atom type Li+ coordinates to (e.g. O of the anion) for g(r)
+variable T            index 363.0         # K  (ILs are slow: 350-400 K is much cheaper than 300 K)
+variable P            index 1.0           # atm
+variable timestep_fs  index 2.0           # fs. Use 2.0 only with SHAKE on H; otherwise 1.0
+variable use_shake    index 1             # 1 = constrain bonds to H
+variable shake_mass   index 1.008         # mass of H atoms to constrain
+variable T_hot        index 500.0         # K, anneal peak
+variable n_anneal     index 100000        # steps per anneal leg; 0 = skip anneal
+variable n_nvt        index 100000        # steps  (200 ps at 2 fs)
+variable n_npt        index 1000000       # steps  (2 ns). Second half is averaged for the volume
+variable n_prod       index 5000000       # steps  (10 ns)
+variable prod_nve     index 0             # 0 = NVT production (weak thermostat), 1 = NVE
+variable dump_li      index 250           # steps between Li frames (0.5 ps)
+variable dump_all     index 5000          # steps between all-atom frames (10 ps); 0 = off
+variable thermo_every index 500
+variable rdf_nrep     index 200           # g(r) samples averaged per output block (every 500 steps each)
+variable rdf_nfreq    index 100000        # steps between g(r) file writes (must be >= 500*rdf_nrep)
+variable seed         index 12345
+
+# ------------------------- FORCE FIELD  (EDIT THIS BLOCK) ---------------------
+# Example: OPLS-AA / CL&P-style ionic liquid.  Change styles to match YOUR data file.
+# If the data file has Pair Coeffs / Bond Coeffs / ... sections, you need nothing else.
+units           metal
+atom_style      full
+boundary        p p p
+
+pair_style      lj/cut/coul/long 12.0
+pair_modify     mix geometric tail yes
+bond_style      harmonic
+angle_style     harmonic
+dihedral_style  opls
+improper_style  harmonic
+special_bonds   lj/coul 0.0 0.0 0.5
+kspace_style    pppm 1.0e-5
+
+read_data       ${data_file}
+# If coefficients are NOT in the data file, put pair_coeff/bond_coeff/... here, or
+#   include ff.params
+# ------------------------- END FORCE FIELD BLOCK ------------------------------
+
+neighbor        2.0 bin
+neigh_modify    every 1 delay 5 check yes
+
+group           Li type ${li_type}
+variable        nLi equal count(Li)
+print           "Li atoms in group Li: ${nLi}"
+
+variable        tdamp  equal 100.0*${timestep_fs}     # thermostat: ~100 timesteps
+variable        pdamp  equal 1000.0*${timestep_fs}    # barostat:  ~1000 timesteps
+variable        tdamp_prod equal 1000.0*${timestep_fs}# gentle thermostat for production
+
+thermo_style    custom step time temp pe ke etotal press vol density
+thermo_modify   flush yes
+thermo          ${thermo_every}
+
+# keep the whole box from drifting (it would pollute the MSD)
+fix             mom all momentum 1000 linear 1 1 1
+
+# ============================ 0. MINIMISE =====================================
+timestep        1.0
+minimize        1.0e-4 1.0e-6 2000 20000
+reset_timestep  0
+
+# ============================ 1. SOFT START ===================================
+# (nve/limit and SHAKE must not be combined, so SHAKE is switched on afterwards)
+velocity        all create ${T} ${seed} mom yes rot yes dist gaussian
+fix             soft all nve/limit 0.1
+fix             bere all temp/berendsen ${T} ${T} 100.0
+timestep        1.0
+run             5000
+unfix           soft
+unfix           bere
+if "${use_shake} == 1" then "fix shk all shake 1.0e-4 20 0 m ${shake_mass}"
+timestep        ${timestep_fs}
+
+# ============================ 2. ANNEAL (optional) ============================
+if "${n_anneal} == 0" then "jump SELF skip_anneal"
+fix             ann all nvt temp ${T} ${T_hot} ${tdamp}
+run             ${n_anneal}
+unfix           ann
+fix             ann all nvt temp ${T_hot} ${T} ${tdamp}
+run             ${n_anneal}
+unfix           ann
+label           skip_anneal
+
+# ============================ 3. NVT ==========================================
+fix             eq all nvt temp ${T} ${T} ${tdamp}
+run             ${n_nvt}
+unfix           eq
+
+# ============================ 4. NPT (density) ================================
+variable        half equal ${n_npt}/2
+fix             npt all npt temp ${T} ${T} ${tdamp} iso ${P} ${P} ${pdamp}
+run             ${half}
+# average the volume over the second half
+variable        vol_now equal vol
+fix             avgvol all ave/time 100 1 100 v_vol_now ave running
+run             ${half}
+write_data      after_npt.data
+variable        scale equal (f_avgvol/vol)^(1.0/3.0)
+print           "NPT average volume = $(f_avgvol:%.1f) A^3, rescale factor = $(v_scale:%.5f)"
+unfix           npt
+
+# ============================ 5. RESCALE + NVT ================================
+change_box      all x scale ${scale} y scale ${scale} z scale ${scale} remap
+unfix           avgvol
+fix             eq all nvt temp ${T} ${T} ${tdamp}
+run             ${n_nvt}
+unfix           eq
+write_data      start_production.data
+write_restart   start_production.rst
+
+# ============================ 6. PRODUCTION ===================================
+reset_timestep  0
+restart         250000 restart_a.rst restart_b.rst
+
+# --- on-the-fly Li MSD (origin = positions NOW; uses unwrapped coords via image flags)
+compute         msdLi Li msd
+fix             msdout all ave/time ${dump_li} 1 ${dump_li} c_msdLi[1] c_msdLi[2] c_msdLi[3] c_msdLi[4] &
+                file msd_Li_onthefly.dat title1 "# step msd_x msd_y msd_z msd_total (A^2), origin=production start"
+
+# --- Li-coordinating-atom g(r) and coordination number, running average
+compute         rdfLi all rdf 200 ${li_type} ${coord_type} cutoff 10.0
+fix             rdfout all ave/time 500 ${rdf_nrep} ${rdf_nfreq} c_rdfLi[*] file li_rdf.dat mode vector ave running
+
+# --- trajectories for post-processing.  Li only, every dump_li steps, UNWRAPPED
+dump            dLi Li custom ${dump_li} li_unwrapped.lammpstrj id type xu yu zu
+dump_modify     dLi sort id format line "%d %d %.5f %.5f %.5f"
+if "${dump_all} > 0" then "dump dAll all custom ${dump_all} all_unwrapped.lammpstrj id mol type q xu yu zu" "dump_modify dAll sort id format line '%d %d %d %.4f %.4f %.4f %.4f'"
+
+thermo_style    custom step time temp pe ke etotal press vol density c_msdLi[4]
+thermo_modify   flush yes
+thermo          ${thermo_every}
+
+if "${prod_nve} == 1" then "fix prod all nve" else "fix prod all nvt temp ${T} ${T} ${tdamp_prod}"
+run             ${n_prod}
+
+write_data      end_production.data
+write_restart   end_production.rst
+print           "DONE. Now run: python analysis_msd.py li_unwrapped.lammpstrj --timestep-fs ${timestep_fs}"

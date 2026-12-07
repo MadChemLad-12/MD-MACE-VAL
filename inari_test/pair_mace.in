@@ -1,0 +1,8 @@
+# pair_mace.in  -  the ONLY place the interatomic potential is defined.
+# Included by in.li_il_mace after read_data.
+#
+# `model` is the file made by the MACE ML-IAP export (*-mliap_lammps.pt).
+# `elements` lists one chemical symbol per ATOM TYPE, in type order.
+#   With the converter below (specorder Li C N O F S): type1=Li, 2=C, 3=N, 4=O, 5=F, 6=S
+pair_style      mliap unified ${model} 0
+pair_coeff      * * ${elements}
